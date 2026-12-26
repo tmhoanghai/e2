@@ -1,0 +1,782 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unlimited Void - Spiral Vortex Emergence</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #03070c;
+      font-family: 'Segoe UI', Arial, sans-serif;
+      user-select: none;
+      cursor: pointer;
+    }
+
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+
+    #glCanvas { z-index: 1; }
+    #inkCanvas { z-index: 2; pointer-events: none; }
+
+    #controls-hint {
+      position: fixed;
+      bottom: 18px;
+      right: 22px;
+      z-index: 30;
+      color: rgba(226, 232, 240, 0.8);
+      font-size: 0.82rem;
+      background: rgba(5, 10, 18, 0.75);
+      padding: 7px 15px;
+      border-radius: 20px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+    }
+  </style>
+</head>
+<body>
+
+  <canvas id="glCanvas"></canvas>
+  <canvas id="inkCanvas"></canvas>
+
+  <div id="controls-hint">Click màn hình hoặc [Space] để phát lại animation</div>
+
+  <script>
+    window.addEventListener('load', () => {
+      const glCanvas = document.getElementById('glCanvas');
+      const inkCanvas = document.getElementById('inkCanvas');
+      const inkCtx = inkCanvas.getContext('2d');
+
+      const gl = glCanvas.getContext('webgl', { antialias: false });
+
+      let width = window.innerWidth || 1280;
+      let height = window.innerHeight || 720;
+      let animStart = performance.now();
+      let webglReady = false;
+
+      // =========================================================================
+      // 1. WEBGL SHADER: HỐ ĐEN CUỘN XOÁY TRÒN RỒI BUNG NỞ ĐỊNH HÌNH
+      // =========================================================================
+      const vsSource = `
+        attribute vec2 aPosition;
+        varying vec2 vUv;
+        void main() {
+          vUv = aPosition * 0.5 + 0.5;
+          gl_Position = vec4(aPosition, 0.0, 1.0);
+        }
+      `;
+
+      const fsSource = `
+        precision highp float;
+        uniform float uTime;
+        uniform vec2 uResolution;
+        uniform float uBhScale;     // 0.0 -> 1.0: Độ mở rộng của hố đen
+        uniform float uBhTwist;     // Góc xoắn ốc cuộn tròn lúc xuất hiện
+        uniform float uDustReveal;  // 0.0 -> 1.0: Dải khói tinh vân lan ra sau hố đen
+        varying vec2 vUv;
+
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+
+        float smoothNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+          return mix(
+            mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          mat2 rot = mat2(0.87758, 0.47942, -0.47942, 0.87758);
+          for (int i = 0; i < 4; i++) {
+            v += a * smoothNoise(p);
+            p = rot * p * 2.04 + vec2(1.7, 9.2);
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        float silkyFlow(vec2 p, float t) {
+          vec2 q = vec2(
+            fbm(p + vec2(0.0, 0.0) + t * 0.03),
+            fbm(p + vec2(4.2, 1.8) - t * 0.025)
+          );
+          vec2 r = vec2(
+            fbm(p + 2.4 * q + vec2(1.7, 9.2) + t * 0.045),
+            fbm(p + 2.4 * q + vec2(8.3, 2.8) - t * 0.035)
+          );
+          return fbm(p + 2.0 * r);
+        }
+
+        void main() {
+          float aspectRatio = uResolution.x / max(uResolution.y, 1.0);
+          vec2 p = vec2((vUv.x - 0.5) * aspectRatio, vUv.y - 0.5);
+          vec2 bhCenter = vec2(-0.115 * aspectRatio, -0.02);
+          vec2 d = p - bhCenter;
+          float r = length(d);
+          float ang = atan(d.y, d.x);
+
+          // 1. Nền vũ trụ tối sâu thẫm
+          vec3 col = vec3(0.014, 0.028, 0.048);
+
+          // 2. Dải khói tinh vân ngang hẹp lan ra sau khi hố đen cuộn xong
+          float dustRadiusMask = 1.0 - smoothstep(uDustReveal * 1.55 - 0.35, uDustReveal * 1.55 + 0.35, r);
+          float horizontalBand = exp(-pow((d.y - sin(d.x * 1.3) * 0.022) * 6.5, 2.0));
+          float smokeBase = silkyFlow(p * 2.5 - vec2(uTime * 0.04, 0.0), uTime);
+          float smokeFine = fbm(p * 7.2 + vec2(-uTime * 0.07, uTime * 0.025));
+
+          float mistDensity = horizontalBand * dustRadiusMask * uDustReveal * pow(smokeBase, 1.2) * (0.65 + 0.55 * smokeFine);
+          vec3 mistColor = mix(vec3(0.11, 0.24, 0.36), vec3(0.52, 0.70, 0.84), smoothstep(0.25, 0.78, smokeBase));
+          col += mistColor * mistDensity * 1.35;
+
+          // 3. HIỆU ỨNG CỔNG XOÁY HỘI TỤ LÚC XUẤT HIỆN (0.0s -> 1.15s):
+          float scale = max(0.001, uBhScale);
+          float rNorm = r / scale;
+
+          // Cánh tay xoáy lốc (Spiral Arms) cuộn tít từ ngoài vào tâm lúc mới mở
+          float introFade = 1.0 - smoothstep(0.55, 1.0, uBhScale);
+          if (introFade > 0.001) {
+            float vortexArms = 0.5 + 0.5 * cos(ang * 3.0 + r * 18.0 - uBhTwist * 2.2);
+            float vortexArms2 = 0.5 + 0.5 * sin(ang * 2.0 - r * 12.0 - uBhTwist * 1.6);
+            float vortexEnvelope = exp(-r * 5.2) * smoothstep(0.01, 0.14, r);
+            float coreGlow = exp(-r * 16.0);
+            vec3 vortexCol = vec3(0.28, 0.62, 0.90) * pow(vortexArms, 2.2) * vortexEnvelope * 1.5
+                           + vec3(0.75, 0.90, 1.0) * pow(vortexArms2, 3.0) * vortexEnvelope * 1.2
+                           + vec3(0.55, 0.82, 1.0) * coreGlow * 1.35;
+            col += vortexCol * introFade;
+          }
+
+          // 4. HỐ ĐEN LỚN 3 TẦNG CUỘN XOÁY VÀ ĐỊNH HÌNH:
+          float coreRadius    = 0.192 * scale;
+          float outerBoundary = 0.465 * scale;
+
+          float innerFade = smoothstep(coreRadius - 0.004, coreRadius + 0.015 * scale, r);
+          float outerFade = 1.0 - smoothstep(coreRadius + 0.10 * scale, outerBoundary, r);
+          float diskMask  = innerFade * outerFade * smoothstep(0.08, 0.45, uBhScale);
+
+          // Góc xoắn kết hợp giữa nhịp xoay mở đầu (uBhTwist) và nhịp trôi tự nhiên (uTime)
+          float spiral = ang + 3.8 / (rNorm + 0.08) - uTime * 0.48 - uBhTwist;
+          vec2 flowCoord = vec2(rNorm * 9.5 - uTime * 0.20, sin(spiral) * 1.7 + cos(spiral) * 1.7);
+          float silkSwirl = silkyFlow(flowCoord, uTime * 0.3);
+
+          float silkWaves = 0.5 + 0.5 * sin(rNorm * 38.0 - uTime * 0.95 - uBhTwist * 1.5 + silkSwirl * 5.2);
+          float combinedSilk = mix(silkSwirl, silkWaves, 0.52);
+
+          vec3 deepSteel = vec3(0.07, 0.18, 0.29);
+          vec3 iceBlue   = vec3(0.32, 0.52, 0.68);
+          vec3 brightIce = vec3(0.86, 0.93, 0.99);
+
+          vec3 diskCol = mix(deepSteel, iceBlue, smoothstep(0.15, 0.50, combinedSilk));
+          diskCol = mix(diskCol, brightIce, smoothstep(0.50, 0.86, combinedSilk) * 0.92);
+
+          // 3 vòng vỏ cầu thấu kính cuộn theo góc xoay uBhTwist rồi ổn định
+          float ringInner = exp(-abs(rNorm - 0.275) * 80.0 * scale) * (0.5 + 0.5 * sin(ang * 2.0 - uTime * 0.4 - uBhTwist));
+          float ringMid   = exp(-abs(rNorm - 0.365) * 72.0 * scale) * (0.55 + 0.45 * cos(ang * 2.0 + uTime * 0.3 - uBhTwist * 0.8));
+          float ringOuter = exp(-abs(rNorm - 0.445) * 78.0 * scale) * (0.65 + 0.35 * sin(ang - uTime * 0.2 - uBhTwist * 0.5));
+          float shells = (ringInner * 0.72 + ringMid * 0.78 + ringOuter * 0.85);
+
+          col += (diskCol * (0.62 + 0.72 * combinedSilk) + brightIce * shells) * diskMask;
+
+          float outerGlow = exp(-max(0.0, r - 0.41 * scale) * 8.5) * 0.26 * uDustReveal;
+          col += vec3(0.18, 0.38, 0.56) * outerGlow;
+
+          // Lõi Hố Đen & Vùng xanh yếu phản chiếu bên trong mép lõi
+          float insideCore = 1.0 - smoothstep(coreRadius - 0.002, coreRadius + 0.002, r);
+          float innerWeakBlue = smoothstep(coreRadius * 0.68, coreRadius * 0.99, r) * insideCore;
+          vec3 coreColor = vec3(0.14, 0.31, 0.46) * pow(innerWeakBlue, 1.65) * 0.98;
+
+          col = mix(col, coreColor, insideCore * smoothstep(0.12, 0.40, uBhScale));
+
+          float horizonRim = exp(-abs(r - coreRadius) * 165.0) * smoothstep(0.12, 0.45, uBhScale);
+          col += vec3(0.68, 0.84, 0.95) * horizonRim * 0.95;
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `;
+
+      function compileShader(type, source) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          gl.deleteShader(shader);
+          return null;
+        }
+        return shader;
+      }
+
+      let program, uTimeLoc, uResLoc, uBhScaleLoc, uBhTwistLoc, uDustLoc;
+      if (gl) {
+        const vs = compileShader(gl.VERTEX_SHADER, vsSource);
+        const fs = compileShader(gl.FRAGMENT_SHADER, fsSource);
+        if (vs && fs) {
+          program = gl.createProgram();
+          gl.attachShader(program, vs);
+          gl.attachShader(program, fs);
+          gl.linkProgram(program);
+          if (gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            gl.useProgram(program);
+            const quadBuffer = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+              -1, -1,  1, -1, -1,  1,
+              -1,  1,  1, -1,  1,  1
+            ]), gl.STATIC_DRAW);
+
+            const aPosLoc = gl.getAttribLocation(program, 'aPosition');
+            gl.enableVertexAttribArray(aPosLoc);
+            gl.vertexAttribPointer(aPosLoc, 2, gl.FLOAT, false, 0, 0);
+
+            uTimeLoc = gl.getUniformLocation(program, 'uTime');
+            uResLoc = gl.getUniformLocation(program, 'uResolution');
+            uBhScaleLoc = gl.getUniformLocation(program, 'uBhScale');
+            uBhTwistLoc = gl.getUniformLocation(program, 'uBhTwist');
+            uDustLoc = gl.getUniformLocation(program, 'uDustReveal');
+            webglReady = true;
+          }
+        }
+      }
+
+      // =========================================================================
+      // 2. BỘ TẠO CHẤT LIỆU SƠN TRẮNG & VẾT CỌ DÀI
+      // =========================================================================
+      function hash2D(x, y, seed) {
+        const n = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453;
+        return n - Math.floor(n);
+      }
+
+      function valueNoise2D(x, y, seed) {
+        const ix = Math.floor(x);
+        const iy = Math.floor(y);
+        const fx = x - ix;
+        const fy = y - iy;
+        const ux = fx * fx * (3 - 2 * fx);
+        const uy = fy * fy * (3 - 2 * fy);
+        const a = hash2D(ix, iy, seed);
+        const b = hash2D(ix + 1, iy, seed);
+        const c = hash2D(ix, iy + 1, seed);
+        const d = hash2D(ix + 1, iy + 1, seed);
+        return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+      }
+
+      function fbm2D(x, y, seed) {
+        let v = 0;
+        let amp = 0.5;
+        for (let i = 0; i < 4; i++) {
+          v += amp * valueNoise2D(x, y, seed + i * 13);
+          x *= 2.05;
+          y *= 2.05;
+          amp *= 0.5;
+        }
+        return v;
+      }
+
+      function createGrainyWhiteInkStamp(size, seed = 1) {
+        const c = document.createElement('canvas');
+        c.width = size;
+        c.height = size;
+        const ctx = c.getContext('2d');
+        const imgData = ctx.createImageData(size, size);
+        const data = imgData.data;
+
+        const half = size * 0.5;
+
+        const centers = [
+          { x: half, y: half, rad: size * 0.22 },
+          { x: half + (hash2D(1, 2, seed) - 0.5) * size * 0.22, y: half + (hash2D(2, 3, seed) - 0.5) * size * 0.22, rad: size * 0.16 },
+          { x: half + (hash2D(3, 4, seed) - 0.5) * size * 0.26, y: half + (hash2D(4, 5, seed) - 0.5) * size * 0.26, rad: size * 0.14 },
+          { x: half + (hash2D(5, 6, seed) - 0.5) * size * 0.30, y: half + (hash2D(6, 7, seed) - 0.5) * size * 0.30, rad: size * 0.11 },
+          { x: half + (hash2D(7, 8, seed) - 0.5) * size * 0.34, y: half + (hash2D(8, 9, seed) - 0.5) * size * 0.34, rad: size * 0.09 }
+        ];
+
+        for (let y = 0; y < size; y++) {
+          for (let x = 0; x < size; x++) {
+            let density = 0;
+            for (let k = 0; k < centers.length; k++) {
+              const dx = x - centers[k].x;
+              const dy = y - centers[k].y;
+              const dist = Math.sqrt(dx * dx + dy * dy);
+              const val = Math.max(0, 1.0 - dist / centers[k].rad);
+              density = Math.max(density, val);
+            }
+
+            if (density <= 0.02) continue;
+
+            const macroNoise = fbm2D(x * 0.025, y * 0.025, seed);
+            const microGrain = hash2D(x * 0.7, y * 0.7, seed + 99);
+            const sprayNoise = valueNoise2D(x * 0.14, y * 0.14, seed + 41);
+
+            const field = density * 1.15 + (macroNoise - 0.48) * 0.65 + (sprayNoise - 0.5) * 0.25;
+
+            let alpha = 0;
+            if (field > 0.56) {
+              alpha = 255;
+            } else if (field > 0.42 && microGrain > (0.56 - field) * 6.5) {
+              alpha = Math.floor(160 + microGrain * 95);
+            }
+
+            if (alpha > 0) {
+              const idx = (y * size + x) * 4;
+              data[idx] = 242;
+              data[idx + 1] = 246;
+              data[idx + 2] = 250;
+              data[idx + 3] = alpha;
+            }
+          }
+        }
+
+        ctx.putImageData(imgData, 0, 0);
+
+        ctx.strokeStyle = '#f4f7fa';
+        ctx.fillStyle = '#f4f7fa';
+        for (let s = 0; s < 36; s++) {
+          const ang = (Math.random() - 0.45) * 1.6;
+          const dist = size * 0.18 + Math.random() * size * 0.25;
+          const sx = half + Math.cos(ang) * dist;
+          const sy = half + Math.sin(ang) * dist;
+          const len = 4 + Math.random() * (size * 0.065);
+
+          ctx.lineWidth = 0.7 + Math.random() * 2.2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+          ctx.stroke();
+        }
+
+        return c;
+      }
+
+      function createTaperedDryBrush(w, h) {
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        const imgData = ctx.createImageData(w, h);
+        const data = imgData.data;
+
+        const angle = -0.38;
+        const cosA = Math.cos(-angle);
+        const sinA = Math.sin(-angle);
+        const halfW = w * 0.5;
+        const halfH = h * 0.5;
+        const strokeLen = w * 0.44;
+
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const dx = x - halfW;
+            const dy = y - halfH;
+            const rx = dx * cosA - dy * sinA;
+            const ry = dx * sinA + dy * cosA;
+
+            if (Math.abs(rx) > strokeLen) continue;
+
+            const t = (rx + strokeLen) / (strokeLen * 2);
+
+            const leftTaper = Math.min(1, Math.max(0, t / 0.24));
+            const smoothLeftTaper = leftTaper * leftTaper * (3 - 2 * leftTaper);
+            const halfThickness = smoothLeftTaper * (0.28 + Math.pow(t, 0.8) * 0.72) * (h * 0.145);
+
+            if (halfThickness <= 0.5) continue;
+
+            const distY = Math.abs(ry) / halfThickness;
+            if (distY > 1.45) continue;
+
+            const bristleFreq = valueNoise2D(rx * 0.015, ry * 0.45, 17);
+            const edgeNoise = fbm2D(rx * 0.03, ry * 0.05, 29);
+            const grain = hash2D(x * 0.8, y * 0.8, 53);
+
+            const density = (1.12 - distY) + (edgeNoise - 0.45) * 0.65 + (bristleFreq - 0.5) * 0.45;
+
+            let alpha = 0;
+            if (density > 0.55) {
+              alpha = 255;
+            } else if (density > 0.36 && grain > (0.55 - density) * 5.0) {
+              alpha = Math.floor(150 + grain * 105);
+            }
+
+            if (alpha > 0) {
+              const idx = (y * w + x) * 4;
+              data[idx] = 246;
+              data[idx + 1] = 249;
+              data[idx + 2] = 252;
+              data[idx + 3] = alpha;
+            }
+          }
+        }
+
+        ctx.putImageData(imgData, 0, 0);
+
+        ctx.save();
+        ctx.translate(halfW, halfH);
+        ctx.rotate(angle);
+        ctx.fillStyle = '#f8fafc';
+
+        for (let s = 0; s < 32; s++) {
+          const sx = -strokeLen * 0.68 + (Math.random() - 0.35) * 110;
+          const sy = (Math.random() - 0.5) * 40;
+          const slen = 45 + Math.random() * 115;
+
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - (0.5 + Math.random() * 1.4));
+          ctx.lineTo(sx - slen, sy + (Math.random() - 0.5) * 3);
+          ctx.lineTo(sx, sy + (0.5 + Math.random() * 1.4));
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+
+        return c;
+      }
+
+      const whiteStampA = createGrainyWhiteInkStamp(280, 1.3);
+      const whiteStampB = createGrainyWhiteInkStamp(260, 4.7);
+      const whiteStampC = createGrainyWhiteInkStamp(270, 8.1);
+      const brushSlashStamp = createTaperedDryBrush(860, 420);
+
+      let longSlashLayer = null;
+      let secondaryInkLayers = [];
+      let bloomSpots = [];
+      let orbitParticles = [];
+      let dustParticles = [];
+      let sprayParticles = [];
+
+      function setupSceneLayout() {
+        const cx = width * (0.5 - 0.115);
+        const cy = height * (0.5 + 0.02);
+        const corePx = height * 0.192;
+        const unit = height / 440;
+
+        orbitParticles = [];
+        for (let i = 0; i < 180; i++) {
+          orbitParticles.push({
+            angle: Math.random() * Math.PI * 2,
+            radius: corePx * (1.06 + Math.random() * 1.45),
+            speed: (0.005 + Math.random() * 0.012) * (Math.random() > 0.2 ? 1 : -0.4),
+            size: Math.random() * 2.1 + 0.6,
+            alpha: Math.random() * 0.8 + 0.2,
+            isBlue: Math.random() > 0.5
+          });
+        }
+
+        dustParticles = [];
+        for (let d = 0; d < 120; d++) {
+          dustParticles.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            vx: (Math.random() - 0.3) * 0.4,
+            vy: (Math.random() - 0.5) * 0.3,
+            size: Math.random() * 1.7 + 0.5,
+            alpha: Math.random() * 0.65 + 0.15
+          });
+        }
+
+        // Nhịp 3 (sau 1.15s): Vết mực dài quét chéo xuất hiện sau khi hố đen cuộn xong
+        longSlashLayer = {
+          img: brushSlashStamp,
+          x: width * 0.86,
+          y: height * 0.34,
+          scale: 1.05 * unit,
+          rot: 0,
+          delay: 1.15
+        };
+
+        // Nhịp 4 (từ 1.85s trở đi): Các vết mực trắng ở dưới & góc trái xuất hiện sau
+        const rawSecondaryLayers = [
+          { img: whiteStampB, x: width * 0.04, y: height * 0.68, scale: 1.02 * unit, rot: -0.35, order: 0 },
+          { img: whiteStampA, x: width * 0.11, y: height * 0.94, scale: 0.78 * unit, rot: 0.5, order: 1 },
+          { img: whiteStampC, x: width * 0.66, y: height * 0.90, scale: 1.05 * unit, rot: 0.2, order: 2 },
+          { img: whiteStampA, x: width * 0.87, y: height * 0.78, scale: 0.95 * unit, rot: -0.55, order: 3 },
+
+          { img: whiteStampA, x: width * 0.05, y: height * 0.22, scale: 1.08 * unit, rot: 0.1, order: 1.5 },
+          { img: whiteStampB, x: width * 0.23, y: height * 0.14, scale: 0.42 * unit, rot: 0.4, order: 2.2 }
+        ];
+
+        secondaryInkLayers = rawSecondaryLayers.map(item => ({
+          ...item,
+          delay: 1.85 + item.order * 0.22
+        }));
+
+        bloomSpots = [
+          { x: width * 0.90, y: height * 0.28, r: height * 0.17, delay: 1.45 },
+          { x: width * 0.06, y: height * 0.66, r: height * 0.15, delay: 2.05 },
+          { x: width * 0.68, y: height * 0.89, r: height * 0.16, delay: 2.35 }
+        ];
+
+        sprayParticles = [];
+        for (let i = 0; i < 180; i++) {
+          const isFromLeft = i < 105;
+          const ang = isFromLeft ? (Math.random() - 0.5) * 0.7 : Math.random() * Math.PI * 2;
+          const speed = isFromLeft ? (14 + Math.random() * 24) : (5 + Math.random() * 16);
+
+          sprayParticles.push({
+            startX: isFromLeft ? -Math.random() * 120 : cx + Math.cos(ang) * (corePx * 1.12),
+            startY: isFromLeft ? Math.random() * height : cy + Math.sin(ang) * (corePx * 1.12),
+            x: 0,
+            y: 0,
+            vx: Math.cos(ang) * speed,
+            vy: Math.sin(ang) * speed,
+            initVx: Math.cos(ang) * speed,
+            initVy: Math.sin(ang) * speed,
+            driftX: 0.5 + Math.random() * 0.9,
+            driftY: -(0.12 + Math.random() * 0.3),
+            size: Math.random() * 2.2 + 0.7,
+            isStreak: Math.random() > 0.4,
+            alpha: Math.random() * 0.75 + 0.2
+          });
+        }
+      }
+
+      function resize() {
+        width = glCanvas.width = inkCanvas.width = window.innerWidth || 1280;
+        height = glCanvas.height = inkCanvas.height = window.innerHeight || 720;
+        if (webglReady) gl.viewport(0, 0, width, height);
+        setupSceneLayout();
+      }
+
+      function restartAnimation() {
+        animStart = performance.now();
+        for (const s of sprayParticles) {
+          s.x = s.startX;
+          s.y = s.startY;
+          s.vx = s.initVx;
+          s.vy = s.initVy;
+        }
+      }
+
+      function drawBrushSlashSweep(ctx, layer, x, y, sweepProgress, bleedProgress) {
+        if (sweepProgress <= 0.01) return;
+
+        const w = layer.img.width * layer.scale * (0.86 + 0.14 * bleedProgress);
+        const h = layer.img.height * layer.scale * (0.86 + 0.14 * bleedProgress);
+
+        ctx.save();
+        ctx.translate(x, y);
+
+        const startX = -w * 0.45;
+        const maxRadius = w * 1.15;
+        const currentRadius = maxRadius * sweepProgress;
+
+        ctx.beginPath();
+        ctx.arc(startX, h * 0.15, currentRadius, 0, Math.PI * 2);
+        ctx.clip();
+
+        const slideX = (1 - sweepProgress) * -65;
+        const slideY = (1 - sweepProgress) * 26;
+
+        ctx.globalAlpha = Math.min(1, sweepProgress * 1.45);
+        ctx.drawImage(layer.img, -w / 2 + slideX, -h / 2 + slideY, w, h);
+        ctx.restore();
+      }
+
+      function drawInkWashReveal(ctx, img, x, y, rot, finalScale, progress, bleedProgress) {
+        if (progress <= 0.01) return;
+
+        const w = img.width * finalScale;
+        const h = img.height * finalScale;
+        const maxR = Math.hypot(w, h) * 0.55;
+        const revealRadius = maxR * (0.12 + 0.52 * progress + 0.36 * bleedProgress);
+
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(rot);
+
+        ctx.beginPath();
+        ctx.arc(0, 0, revealRadius, 0, Math.PI * 2);
+        ctx.clip();
+
+        ctx.globalAlpha = Math.min(1, progress * 1.35);
+        ctx.drawImage(img, -w / 2, -h / 2, w, h);
+        ctx.restore();
+      }
+
+      function render(now) {
+        requestAnimationFrame(render);
+
+        const elapsedSec = (now - animStart) / 1000;
+
+        // NHỊP 1 (0.0s -> 1.15s): Hố đen cuộn xoáy tròn và bung nở từ tâm
+        const bhRawT = Math.max(0, Math.min(1, elapsedSec / 1.15));
+        const easeOutCubic = 1 - Math.pow(1 - bhRawT, 3);
+        const easeOutQuart = 1 - Math.pow(1 - bhRawT, 4);
+
+        // Góc xoáy uBhTwist giảm dần từ 7.5 rad (~1.2 vòng) về 0 khi hố đen định hình xong
+        const bhTwist = (1 - easeOutQuart) * 7.5;
+        const bhScale = easeOutCubic;
+
+        // NHỊP 2 (0.45s -> 1.75s): Dải khói tinh vân lan ra sau khi hố đen cuộn xoáy
+        const dustProgress = Math.max(0, Math.min(1, (elapsedSec - 0.45) / 1.3));
+        const smoothDust = 1 - Math.pow(1 - dustProgress, 2.5);
+
+        if (webglReady) {
+          gl.uniform1f(uTimeLoc, now * 0.001);
+          gl.uniform2f(uResLoc, width, height);
+          gl.uniform1f(uBhScaleLoc, bhScale);
+          gl.uniform1f(uBhTwistLoc, bhTwist);
+          gl.uniform1f(uDustLoc, smoothDust);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+        }
+
+        inkCtx.clearRect(0, 0, width, height);
+
+        const cx = width * (0.5 - 0.115);
+        const cy = height * (0.5 + 0.02);
+
+        // NHỊP 2 (sau 0.35s): Bụi & Vòng Particle cuộn xoáy nhanh theo hố đen rồi chậm dần
+        if (elapsedSec > 0.35) {
+          const ringProgress = Math.min(1, (elapsedSec - 0.35) / 0.85);
+          const ringEase = 1 - Math.pow(1 - ringProgress, 3);
+          const spinBoost = 1 + (1 - ringEase) * 7.0; // Xoay nhanh gấp 8 lần lúc mới xuất hiện
+
+          for (const d of dustParticles) {
+            d.x += d.vx;
+            d.y += d.vy;
+            if (d.x > width + 20) d.x = -20;
+            if (d.x < -20) d.x = width + 20;
+            if (d.y > height + 20) d.y = -20;
+            if (d.y < -20) d.y = height + 20;
+
+            inkCtx.fillStyle = `rgba(226, 232, 240, ${d.alpha * ringEase})`;
+            inkCtx.beginPath();
+            inkCtx.arc(d.x, d.y, d.size, 0, Math.PI * 2);
+            inkCtx.fill();
+          }
+
+          for (const op of orbitParticles) {
+            op.angle += op.speed * spinBoost;
+            const currentR = op.radius * (0.35 + 0.65 * ringEase);
+            const px = cx + Math.cos(op.angle) * currentR;
+            const py = cy + Math.sin(op.angle) * currentR;
+
+            inkCtx.fillStyle = op.isBlue
+              ? `rgba(147, 197, 253, ${op.alpha * ringEase})`
+              : `rgba(241, 245, 249, ${op.alpha * ringEase})`;
+            inkCtx.beginPath();
+            inkCtx.arc(px, py, op.size, 0, Math.PI * 2);
+            inkCtx.fill();
+          }
+        }
+
+        const easeOutQuartFn = (t) => 1 - Math.pow(1 - t, 4);
+        const easeOutSineFn  = (t) => Math.sin((t * Math.PI) / 2);
+
+        // NHỊP 3 (sau 1.15s): Vết mực dài đầu nhọn quét chéo xuất hiện trước
+        if (longSlashLayer && elapsedSec > longSlashLayer.delay) {
+          const slashT = elapsedSec - longSlashLayer.delay;
+          const sweepProg = easeOutQuartFn(Math.min(1, slashT / 0.85));
+          const bleedProg = easeOutSineFn(Math.min(1, Math.max(0, slashT - 0.2) / 1.8));
+
+          drawBrushSlashSweep(inkCtx, longSlashLayer, longSlashLayer.x, longSlashLayer.y, sweepProg, bleedProg);
+        }
+
+        // NHỊP 4 (sau 1.85s): Các vết mực dưới & góc trái xuất hiện sau + spray loang
+        if (elapsedSec > 1.85) {
+          for (const s of sprayParticles) {
+            s.vx *= 0.945;
+            s.vy *= 0.945;
+            s.x += s.vx + s.driftX;
+            s.y += s.vy + s.driftY;
+
+            if (s.x > width + 80) s.x = -60;
+            if (s.y < -60) s.y = height + 60;
+            if (s.y > height + 60) s.y = -60;
+
+            inkCtx.globalAlpha = s.alpha;
+            if (s.isStreak) {
+              inkCtx.strokeStyle = '#ffffff';
+              inkCtx.lineWidth = s.size * 0.72;
+              inkCtx.lineCap = 'round';
+              inkCtx.beginPath();
+              inkCtx.moveTo(s.x, s.y);
+              inkCtx.lineTo(s.x - (s.vx + s.driftX) * 2.4, s.y - (s.vy + s.driftY) * 2.4);
+              inkCtx.stroke();
+            } else {
+              inkCtx.fillStyle = '#f8fafc';
+              inkCtx.beginPath();
+              inkCtx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+              inkCtx.fill();
+            }
+          }
+          inkCtx.globalAlpha = 1;
+
+          for (const layer of secondaryInkLayers) {
+            const localT = elapsedSec - layer.delay;
+            if (localT <= 0) continue;
+
+            const shootProgress = easeOutQuartFn(Math.min(1, localT / 0.85));
+            const bleedProgress = easeOutSineFn(Math.min(1, Math.max(0, localT - 0.15) / 2.2));
+
+            const slideOffsetX = (1 - shootProgress) * -140;
+            const px = layer.x + slideOffsetX;
+            const py = layer.y;
+
+            drawInkWashReveal(
+              inkCtx,
+              layer.img,
+              px,
+              py,
+              layer.rot,
+              layer.scale,
+              shootProgress,
+              bleedProgress
+            );
+          }
+        }
+
+        // Quầng phát sáng trắng (Bloom) cố định vị trí
+        inkCtx.save();
+        inkCtx.globalCompositeOperation = 'lighter';
+        for (const spot of bloomSpots) {
+          const bT = Math.max(0, Math.min(1, (elapsedSec - spot.delay) / 1.3));
+          if (bT <= 0) continue;
+          const bEase = easeOutSineFn(bT);
+
+          const grad = inkCtx.createRadialGradient(spot.x, spot.y, 0, spot.x, spot.y, spot.r * bEase);
+          grad.addColorStop(0, `rgba(255, 255, 255, ${0.85 * bEase})`);
+          grad.addColorStop(0.45, `rgba(224, 242, 254, ${0.35 * bEase})`);
+          grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+          inkCtx.fillStyle = grad;
+          inkCtx.beginPath();
+          inkCtx.arc(spot.x, spot.y, spot.r * bEase, 0, Math.PI * 2);
+          inkCtx.fill();
+        }
+        inkCtx.restore();
+      }
+
+      window.addEventListener('resize', resize);
+      window.addEventListener('click', restartAnimation);
+      window.addEventListener('keydown', (e) => {
+        if (e.code === 'Space') {
+          e.preventDefault();
+          restartAnimation();
+        }
+      });
+
+      requestAnimationFrame(() => {
+        resize();
+        restartAnimation();
+        requestAnimationFrame(render);
+      });
+    });
+  </script>
+</body>
+</html>
